@@ -81,6 +81,8 @@ no build step. Progress (stars, deliveries, your train) is saved in the browser.
 | *Glacier Col: three cables meet at one deck, high on the massif* | *Wall Foot: the bottom station of the west wall incline* |
 | ![The fishing boat under way](docs/screenshots/25-fishing-boat.png) | ![Seal Rock from above](docs/screenshots/26-seal-rock.png) |
 | *The fishing boat heading out, the wake streaming behind* | *Seal Rock: its beacon, its jetty and the whitecaps round it* |
+| ![Pushing through a snowdrift in winter](docs/screenshots/27-snowdrift.png) | |
+| *Winter: the engine pushing through a drift under the crag, snow flying off the plough* | |
 
 ## How to play
 
@@ -93,7 +95,11 @@ no build step. Progress (stars, deliveries, your train) is saved in the browser.
    (the ribbon at the top shows which branch leads to your station).
 4. **Danger zones** — where the line runs along a ledge under a crag there is a big yellow
    DANGER board at each end. Slow down: boulders come off the rock face, and one may stop on the
-   rails. Creep up to it and the engine's plough shoves it over the edge, worth 2 stars.
+   rails. Creep up to it and the engine's plough shoves it over the edge, worth 2 stars. In
+   **winter** the rocks stay put and snow comes down instead: drifts gather across the rails in the
+   danger zones and the cuttings, and a drift is not shoved aside — the train is held to walking
+   pace and pushes through it, the plough throwing snow out both sides, until it is gone. Each
+   drift pushed through is worth 2 stars.
 5. **Skyway and funicular** — pick a ride from their own tabs in the depot. The same lever drives
    the cabin or the car, the same left and right buttons pick a cable at a switching station,
    and set back turns you round at the end of a line. Passengers wait on the decks and ride with

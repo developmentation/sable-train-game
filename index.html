@@ -1145,6 +1145,12 @@ h1.big .sub{display:block;font-size:.44em;letter-spacing:.06em;margin-top:.28em;
   <circle cx="12" cy="17.2" r="1.5" fill="#22303F"/>
 </symbol>
 
+<symbol id="i-snowdrift" viewBox="0 0 24 24">
+  <path d="M2 19c3-6 6-9 10-9s7 3 10 9z" fill="#F4F8FC"/>
+  <path d="M5 19c2-3 4-5 7-5s5 2 7 5z" fill="#DCE6EE"/>
+  <path d="M3 21h18" stroke="#9EB0BE" stroke-width="1.6"/>
+  <path d="M6 7l1.5 1.5M9 4v2M12 7l-1.5 1.5" stroke="#9EB0BE" stroke-width="1.4" stroke-linecap="round"/>
+</symbol>
 <symbol id="i-rock" viewBox="0 0 24 24">
   <path d="M4 18l3-7 4-3 5 1 4 4 1 5z" fill="#6B6660"/>
   <path d="M7 11l4-3 5 1-3 4z" fill="#9E9689"/>
@@ -8921,6 +8927,14 @@ class Train {
     this._puffNext = 0;
   }
 
+  /* a lump of snow off the plough: a short-lived white puff thrown sideways */
+  emitSnow(x, y, z, vx, vy, vz) {
+    const p = this.puffs[this._puffNext++ % this.puffs.length];
+    p.live = true; p.age = 0; p.life = 0.9;
+    p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz;
+    p.tint = 1; p.hot = 0; p.s0 = 0.6; p.s1 = 1.8; p.snow = true;
+  }
+
   emitPuff(power) {
     /* An engine beats four times a wheel revolution, which at speed is nearly
        twenty exhausts a second. Drawing one puff for each of them stacks
@@ -8949,7 +8963,7 @@ class Train {
     p.vz = f.z * this.speed * 0.30 + r.range(-0.6, 0.6) + 0.45;
     p.s0 = 0.8 + power * 0.5;
     p.s1 = 4.2 + power * 3.6 + r() * 2.2;
-    p.hot = 1;
+    p.hot = 1; p.snow = false;
   }
 
   /*── running ───────────────────────────────────────────────────────────*/
@@ -9468,8 +9482,8 @@ class Train {
       p.age += dt;
       const u = p.age / p.life;
       if (u >= 1) { p.live = false; A[i] = 0; continue; }
-      p.vy += (3.6 - p.vy) * dt * 0.9;
-      p.vx += (1.3 - p.vx) * dt * 0.4;
+      if (p.snow) { p.vy -= 9.5 * dt; }
+      else { p.vy += (3.6 - p.vy) * dt * 0.9; p.vx += (1.3 - p.vx) * dt * 0.4; }
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.vz *= 1 - dt * 0.5;
       T[i * 3] = p.x; T[i * 3 + 1] = p.y; T[i * 3 + 2] = p.z;
@@ -9477,9 +9491,12 @@ class Train {
       A[i] = (1 - u) * (1 - u) * 0.42 * smoothstep(0, 0.06, u);
       const k = clamp(u * 2.2, 0, 1), tint = p.tint || 1;
       if (tint < 1) A[i] *= 0.6;
-      C[i * 3] = lerp(hot.r, cold.r, k) * tint;
-      C[i * 3 + 1] = lerp(hot.g, cold.g, k) * tint;
-      C[i * 3 + 2] = lerp(hot.b, cold.b, k) * tint;
+      if (p.snow) { C[i * 3] = 0.97; C[i * 3 + 1] = 0.98; C[i * 3 + 2] = 1.0; A[i] *= 1.6; }
+      else {
+        C[i * 3] = lerp(hot.r, cold.r, k) * tint;
+        C[i * 3 + 1] = lerp(hot.g, cold.g, k) * tint;
+        C[i * 3 + 2] = lerp(hot.b, cold.b, k) * tint;
+      }
     }
     this.smokeA.needsUpdate = true; this.smokeS.needsUpdate = true;
     this.smokeT.needsUpdate = true; this.smokeC.needsUpdate = true;
@@ -10056,9 +10073,12 @@ class Rockfall {
     const r = this.rng, t = this.train;
     const cam = ctx.camera;
 
-    /* spawning: busy when a train is coming, a trickle otherwise */
+    /* spawning: busy when a train is coming, a trickle otherwise — and none
+       at all in winter, when the snowdrifts take the zones over */
+    const winter = WORLD.season === 'winter';
     for (const z of this.zones) {
       z.timer -= dt;
+      if (winter) { z.timer = Math.max(z.timer, 2); continue; }
       z.lineCool = Math.max(0, z.lineCool - dt);
       z.onLine = 0;
       for (const rock of this.rocks) if (rock.onLine && rock.zone === z) z.onLine++;
@@ -10183,6 +10203,163 @@ class Rockfall {
   }
 
   dispose() { this.geo.dispose(); }
+}
+/*──────────────────────────── §9b2  THE SNOWDRIFTS ──────────────────────────*/
+/* In winter the rocks stay put and the snow comes down instead. Drifts
+   gather across the rails in the danger zones and in the cuttings, and a
+   drift is not shoved aside like a boulder: the engine has to push through
+   it, at a crawl, the plough throwing snow out to both sides, and the drift
+   gets shorter as the train bores into it until it is gone. Backing into
+   one, the last wagon does the pushing. */
+const DRIFT_CAP = 24;
+class Snowdrift {
+  static id = 'snowdrift';
+  static deps = ['render', 'track', 'world', 'train', 'audio'];
+  static label = 'Drifting the snow';
+
+  async init(ctx) {
+    this.ctx = ctx;
+    this.track = ctx.get('track');
+    this.world = ctx.get('world');
+    this.train = ctx.get('train');
+    this.audio = ctx.get('audio');
+    this.rng = mulberry(CFG.seed ^ 0x5A0F);
+    /* where a drift may lie: every danger zone, and a site every few hundred
+       metres along the open line where a cutting would fill */
+    this.sites = (this.track.danger || []).map(z => ({ seg: z.seg, segId: z.segId, s0: z.s0 + 24, s1: z.s1 - 24, cool: 0, drift: null, odds: 0.9, armed: true }));
+    const r = this.rng;
+    for (const seg of [this.track.segs.main, ...this.track.branches]) {
+      const step = seg.closed ? 640 : 420;
+      for (let st = step * 0.5 + r() * 120; st < seg.len - 60; st += step) {
+        const i = Math.round(st / seg.step);
+        if (seg.kind[i] !== 0 || this.track.inDanger(seg, i)) continue;
+        if (seg.closed && (st < 80 || st > seg.len - 80)) continue;
+        this.sites.push({ seg, segId: seg.id, s0: st - 20, s1: st + 20, cool: 0, drift: null, odds: 0.4, armed: true });
+      }
+    }
+    const mb = new MB();
+    mb.blob(0, 0, 0, 1, 1, 1, 7, 14, new THREE.Color('#F6F9FD'), 0.12, 414);
+    this.geo = mb.geometry();
+    // snow is never as dark as the shadow it sits in: lit a little from within
+    this.mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: new THREE.Color('#C8D6E2'), emissiveIntensity: 0.5 });
+    this.mesh = new THREE.InstancedMesh(this.geo, this.mat, DRIFT_CAP);
+    this.mesh.castShadow = true; this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.count = 0;
+    ctx.scene.add(this.mesh);
+    this.drifts = [];
+    this.blocked = false; this.inDrift = false; this.stopDistance = Infinity;
+    this._m4 = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3(); this._s = new THREE.Vector3();
+    this._smp = {}; this._sinceSpray = 0; this._sinceCrunch = 0;
+  }
+
+  get winter() { return WORLD.season === 'winter'; }
+
+  _ahead(segId, s) {
+    const t = this.train;
+    if (segId !== t.seg) return Infinity;
+    if (t.seg === 'main') { const L = this.track.mainLen; return t.dir >= 0 ? mod(s - t.s, L) : mod(t.s - s, L); }
+    const d = t.dir >= 0 ? s - t.s : t.s - s;
+    return d < 0 ? Infinity : d;
+  }
+  /* the leading end of the train along its line: the engine going forward, the last wagon setting back */
+  _leadS() {
+    const t = this.train;
+    if (t.dir >= 0) return t.s;
+    return t.seg === 'main' ? mod(t.s - t.length, this.track.mainLen) : t.s - t.length;
+  }
+
+  _spawn(site) {
+    if (this.drifts.length >= DRIFT_CAP) return;
+    const r = this.rng, len = 7 + r() * 5;
+    const mid = site.s0 + r() * Math.max(1, site.s1 - site.s0);
+    const d = { site, seg: site.seg, segId: site.segId, a: mid - len / 2, b: mid + len / 2, len0: len,
+                h: 1.3 + r() * 0.7, w: 2.4 + r() * 0.5, ph: r() * TAU, fade: 1, gone: false, warned: false };
+    site.drift = d; this.drifts.push(d);
+  }
+
+  update(dt, ctx) {
+    const t = this.train, r = this.rng;
+    if (!this.winter) {
+      for (const d of this.drifts) if (!d.gone) { d.gone = true; d.site.drift = null; }
+    } else {
+      /* a drift forms at a site when the train is still a way off, so it is
+         there to be found, never dropped under the wheels */
+      for (const st of this.sites) {
+        st.cool = Math.max(0, st.cool - dt);
+        if (st.drift || st.cool > 0) continue;
+        const ahead = this._ahead(st.segId, st.s0);
+        // one roll of the dice per approach: the danger zones nearly always, the open line less often
+        if (ahead > 700) st.armed = true;
+        else if (st.armed && ahead > 180 && ctx.vehicle === t) { st.armed = false; if (r() < st.odds) this._spawn(st); }
+      }
+    }
+
+    const lead = this._leadS(), L = this.track.mainLen;
+    let n = 0, anyOn = false, nearest = Infinity, inDrift = false, pushing = null;
+    for (const d of this.drifts) {
+      if (d.gone) { d.fade -= dt * 1.2; }
+      else {
+        const nearEnd = t.dir >= 0 ? d.a : d.b;
+        const dist = this._ahead(d.segId, nearEnd);
+        if (dist < nearest) { nearest = dist; }
+        anyOn = true;
+        // is the leading end of the train inside the drift? then it is pushing, and the drift gives way
+        if (d.segId === t.seg) {
+          let ls = lead; if (t.seg === 'main') { const c = (d.a + d.b) / 2; ls = c + (mod(lead - c + L / 2, L) - L / 2); }
+          if (t.dir >= 0 && ls > d.a - 0.5 && ls < d.b) { d.a = Math.max(d.a, ls); inDrift = true; pushing = d; }
+          else if (t.dir < 0 && ls < d.b + 0.5 && ls > d.a) { d.b = Math.min(d.b, ls); inDrift = true; pushing = d; }
+          if (d.b - d.a < 1.2) {
+            d.gone = true; d.site.drift = null; d.site.cool = 70 + r() * 40;
+            this.audio.crunch();
+            ctx.events.emit('snow:cleared', { drift: d });
+          }
+        }
+      }
+      if (d.fade <= 0) continue;
+      // the mound: what is left of it, across the rails
+      const sm = (d.a + d.b) / 2;
+      this.track.sample(d.segId, d.segId === 'main' ? mod(sm, L) : clamp(sm, 0, d.seg.len), this._smp);
+      const o = this._smp;
+      this._q.setFromAxisAngle(this._p.set(0, 1, 0), Math.atan2(o.tx, o.tz));
+      const hl = Math.max(0.6, (d.b - d.a) / 2);
+      const bulge = 1 + 0.05 * Math.sin(d.ph);
+      this._s.set(d.w * bulge * Math.min(1, d.fade * 2), d.h * Math.min(1, d.fade * 1.5) * (0.75 + 0.25 * Math.min(1, hl / 3)), hl);
+      this._p.set(o.x, o.y + CFG.railTop - 0.25, o.z);
+      this.mesh.setMatrixAt(n++, this._m4.compose(this._p, this._q, this._s));
+    }
+    this.drifts = this.drifts.filter(d => d.fade > 0);
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+
+    /* the plough at work: snow flung out to both sides, and the crunch of it */
+    if (pushing && t.speed > 0.15 && ctx.vehicle === t) {
+      const ds = t.speed * dt;
+      this._sinceSpray += ds; this._sinceCrunch += ds;
+      const f = t.headDir, fx = f.x * t.dir, fz = f.z * t.dir;
+      let px, py, pz;
+      if (t.dir >= 0) { px = t.head.x; py = t.head.y; pz = t.head.z; }
+      else { const o = this._smp; this.track.sample(t.seg, t.seg === 'main' ? lead : clamp(lead, 0, 1e9), o); px = o.x; py = o.y + CFG.railTop; pz = o.z; }
+      while (this._sinceSpray > 0.3) {
+        this._sinceSpray -= 0.3;
+        for (const side of [-1, 1, -1, 1]) {
+          const rx = -fz * side, rz = fx * side;
+          t.emitSnow(px + fx * 1.2 + rx * 0.9, py + 0.9, pz + fz * 1.2 + rz * 0.9,
+                     rx * (2.5 + r() * 2.5) + fx * 1.5, 2.2 + r() * 2.0, rz * (2.5 + r() * 2.5) + fz * 1.5);
+        }
+      }
+      if (this._sinceCrunch > 2.2) { this._sinceCrunch = 0; this.audio.crunch(); }
+    }
+
+    const was = this.blocked;
+    this.blocked = anyOn && nearest < 150;
+    this.inDrift = inDrift;
+    this.stopDistance = this.blocked ? nearest : Infinity;
+    if (this.blocked && !was) ctx.events.emit('snow:onLine', {});
+  }
+
+  dispose() { this.geo.dispose(); this.mat.dispose(); }
 }
 /*──────────────────────────── §9c  THE SKYWAY ───────────────────────────────*/
 /* A cable car network across the massif. Stations are nodes, cables are
@@ -12484,6 +12661,19 @@ class Play {
       this.addStars(2, 'rock');
       this.ctx.events.emit('ui:toast', { pic: 'i-rock', text: 'Rock cleared! +2', say: 'Well done, the line is clear.', hold: 2400 });
     });
+    /* and in winter, the drifts: the engine pushes through them at a crawl */
+    ctx.events.on('snow:onLine', () => {
+      if (!this.active) return;
+      this.ctx.events.emit('ui:toast', {
+        pic: 'i-snowdrift', text: 'Snow on the line!',
+        say: 'Snow on the line! Go slowly and push through the drift.', hold: 4600,
+      });
+    });
+    ctx.events.on('snow:cleared', () => {
+      if (!this.active) return;
+      this.addStars(2, 'snow');
+      this.ctx.events.emit('ui:toast', { pic: 'i-snowdrift', text: 'Through the drift! +2', say: 'Through! Well done.', hold: 2400 });
+    });
 
   }
 
@@ -12872,6 +13062,14 @@ class Play {
       const d = rf.stopDistance;
       limit = Math.min(limit, Math.max(1.0, (d - 7) * 0.16));
     }
+    /* Snow on the line asks for the same creep, and then for a push: inside
+       the drift the train is held to walking pace until it is through. */
+    const sd = this.mode === 'rail' && ctx.has('snowdrift') ? ctx.get('snowdrift') : null;
+    if (sd && sd.blocked) {
+      const d = sd.stopDistance;
+      limit = Math.min(limit, Math.max(1.7, (d - 4) * 0.16));
+    }
+    if (sd && sd.inDrift) limit = Math.min(limit, 1.7);
     if (this.mode === 'rail') limit = Math.min(limit, this._dangerLimit());
 
     /* The diesel. The player is held short of it the way they are held short
@@ -12922,8 +13120,8 @@ class Play {
     if (warn && this._warned !== warn) {
       this._warned = warn;
       this.ctx.events.emit('ui:toast', {
-        pic: 'i-danger', text: 'DANGER! Falling rocks',
-        say: 'Danger zone! Falling rocks ahead. Take it slowly.', hold: 4200,
+        pic: 'i-danger', text: WORLD.season === 'winter' ? 'DANGER! Snowdrifts' : 'DANGER! Falling rocks',
+        say: WORLD.season === 'winter' ? 'Danger zone! Snow on the line ahead. Take it slowly and push through.' : 'Danger zone! Falling rocks ahead. Take it slowly.', hold: 4200,
       });
       this.audio.bell(520, 0.1);
     }
@@ -14324,6 +14522,7 @@ function guessQuality() {
      .add(new Cam())
      .add(new Flocks())
      .add(new Rockfall())
+     .add(new Snowdrift())
      .add(new Skyway())
      .add(new Funicular())
      .add(new Air())
